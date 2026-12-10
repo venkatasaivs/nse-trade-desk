@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NSE Live Trade Desk</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">NSE Live Trade Desk</div>
+  <div id="status" class="status">Loading…</div>
+</header>
+
+<div id="disclaimer" class="disclaimer"></div>
+<div id="alert" class="alert hidden"></div>
+
+<section id="tickers" class="tickers"></section>
+
+<section class="controls">
+  <label>Capital (₹)
+    <input id="capital" type="number" min="10000" step="10000" value="100000">
+  </label>
+  <div class="presets">
+    <button data-cap="100000">₹1 L</button>
+    <button data-cap="1000000">₹10 L</button>
+    <button data-cap="10000000">₹1 Cr</button>
+  </div>
+  <label>Risk per trade: <b id="riskv">1.0%</b>
+    <input id="risk" type="range" min="0.25" max="5" step="0.25" value="1">
+  </label>
+  <label>Max positions
+    <select id="maxpos"><option value="auto">Auto</option></select>
+  </label>
+  <label class="chk"><input id="lev" type="checkbox"> Use 5x intraday margin (MIS)</label>
+</section>
+
+<nav class="tabs">
+  <button data-tab="swing" class="active">Delivery (2–10 days)</button>
+  <button data-tab="intraday">Intraday</button>
+  <button data-tab="market">Market</button>
+  <button data-tab="news">News</button>
+  <button data-tab="briefs">Daily briefs</button>
+  <button data-tab="method">How it works</button>
+</nav>
+
+<main>
+  <section id="tab-swing" class="tab"></section>
+  <section id="tab-intraday" class="tab hidden"></section>
+  <section id="tab-market" class="tab hidden"></section>
+  <section id="tab-news" class="tab hidden"></section>
+  <section id="tab-briefs" class="tab hidden"></section>
+  <section id="tab-method" class="tab hidden"></section>
+</main>
+
+<footer>Data refreshes every minute during market hours (9:15 AM–3:30 PM IST). <span id="countdown"></span></footer>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,48 @@
+name: Market engine
+
+# Runs unattended on NSE trading days (times in UTC; IST = UTC+5:30).
+on:
+  schedule:
+    - cron: "5 3 * * 1-5"    # 08:35 IST: pre-market + morning session (until 12:40 IST)
+    - cron: "40 6 * * 1-5"   # 12:10 IST: afternoon session (until close), takes over from the morning job
+    - cron: "45 10 * * 1-5"  # 16:15 IST: evening refresh with full-day data for tomorrow's plan
+  workflow_dispatch:
+    inputs:
+      until:
+        description: "Loop until HH:MM IST (blank = single update)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: market-engine
+  cancel-in-progress: true
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Run engine
+        env:
+          UPSTOX_ANALYTICS_TOKEN: ${{ secrets.UPSTOX_ANALYTICS_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SCHEDULE: ${{ github.event.schedule }}
+          UNTIL_INPUT: ${{ github.event.inputs.until }}
+        working-directory: engine
+        run: |
+          case "$SCHEDULE" in
+            "5 3 * * 1-5")  ARGS="--until 12:40" ;;
+            "40 6 * * 1-5") ARGS="--until 15:40" ;;
+            *) if [ -n "$UNTIL_INPUT" ]; then ARGS="--until $UNTIL_INPUT"; else ARGS="--once"; fi ;;
+          esac
+          echo "Running engine with $ARGS"
+          python run.py $ARGS
