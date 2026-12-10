@@ -57,4 +57,8 @@ def add_daily(df):
     df["val20"] = (df["close"] * df["volume"]).rolling(20).mean()
     df["ret63"] = c.pct_change(63)
     df["ret21"] = c.pct_change(21)
+    df["rsi2"] = rsi(c, 2)
+    df["sma5"] = c.rolling(5).mean()
+    df["sma200"] = c.rolling(200).mean()
+    df["hh10"] = df["high"].rolling(10).max()
     return df

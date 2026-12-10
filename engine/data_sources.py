@@ -77,7 +77,7 @@ class UpstoxProvider:
         self._get("/v3/market-quote/ltp", {"instrument_key": self.INDEX_KEYS["NIFTY 50"]})
         return True
 
-    def daily(self, symbols, days=420):
+    def daily(self, symbols, days=2200):
         keys, out = self.keys(), {}
         to_d = now_ist().date()
         fr_d = to_d - dt.timedelta(days=days)
@@ -159,11 +159,11 @@ class YahooProvider:
                 pass
         return out
 
-    def daily(self, symbols, days=420):
+    def daily(self, symbols, days=2200):
         res = {}
         for i in range(0, len(symbols), 100):
             part = symbols[i:i + 100]
-            got = self._download([self._t(s) for s in part], period="2y", interval="1d")
+            got = self._download([self._t(s) for s in part], period="6y", interval="1d")
             for s in part:
                 df = got.get(self._t(s))
                 if df is not None:
