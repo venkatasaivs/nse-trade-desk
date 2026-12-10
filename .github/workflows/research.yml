@@ -1,0 +1,20 @@
+name: Research data dump
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r requirements.txt
+      - run: python research_dump.py
+        working-directory: engine
+      - name: Push to research branch
+        run: |
+          cd /tmp/research
+          git init -q && git checkout -q -b research
+          git add -A && git -c user.name=bot -c user.email=bot@users.noreply.github.com commit -q -m dump
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" research
