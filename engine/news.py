@@ -66,11 +66,17 @@ def fetch_news(symbols, names=None, max_age_h=30):
             seen.add(key)
             items.append({"title": title, "link": e.get("link"), "source": src, "ts": ts,
                           "sentiment": sentiment(title)})
+    tag_items(items, symbols, names)
+    items.sort(key=lambda x: -(x["ts"] or 0))
+    return items[:150]
+
+def tag_items(items, symbols, names):
     # tag stocks mentioned in headlines: short company name (case-insensitive) or symbol (exact case)
     stop = re.compile(r"\b(limited|ltd\.?|india|industries|corporation|company|the|of|and)\b", re.I)
     pats = []
     for s in symbols:
-        nm = re.sub(r"\s+", " ", stop.sub(" ", names.get(s, ""))).strip()
+        nm = re.sub(r"[^A-Za-z0-9& ]", " ", stop.sub(" ", names.get(s, "")))
+        nm = re.sub(r"\s+", " ", nm).strip()
         nm = " ".join(nm.split()[:2])
         name_re = re.compile(r"\b" + re.escape(nm) + r"\b", re.I) if len(nm) >= 4 else None
         sym_re = re.compile(r"\b" + re.escape(s) + r"\b") if len(s) >= 4 else None
@@ -78,5 +84,3 @@ def fetch_news(symbols, names=None, max_age_h=30):
     for it in items:
         it["symbols"] = [s for s, a, b in pats
                          if (a and a.search(it["title"])) or (b and b.search(it["title"]))][:4]
-    items.sort(key=lambda x: -(x["ts"] or 0))
-    return items[:150]
