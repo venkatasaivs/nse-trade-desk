@@ -22,10 +22,21 @@ RS_MIN = 0.8
 COST = 0.0025
 
 
+def swing_tiers(d, rs):
+    """Returns (strong, standard) boolean Series.
+    strong:   RSI(2) < 5 and relative strength in the top 20%   (backtest ~+1.0%/trade, PF ~1.7)
+    standard: RSI(2) < 10 and relative strength in the top 30%, not strong (~+0.35%/trade, PF ~1.2)
+    Looser versions (RSI(2) < 15 or < 25) tested at break-even or worse, so they are not used."""
+    r = rs.reindex(d.index).fillna(0)
+    base = (d["val20"] >= MIN_TURNOVER) & (d["close"] > d["sma200"]) & (d["ema50"] > d["ema200"])
+    strong = base & (d["rsi2"] < 5) & (r >= RS_MIN)
+    standard = base & (d["rsi2"] < 10) & (r >= 0.7) & ~strong
+    return strong, standard
+
+
 def swing_flags(d, rs):
-    """d: indicator frame, rs: relative-strength percentile Series aligned to d.index."""
-    return ((d["val20"] >= MIN_TURNOVER) & (d["close"] > d["sma200"]) & (d["ema50"] > d["ema200"]) &
-            (d["rsi2"] < 5) & (rs.reindex(d.index).fillna(0) >= RS_MIN))
+    a, b = swing_tiers(d, rs)
+    return a | b
 
 
 def simulate(d, i):
@@ -59,14 +70,15 @@ def backtest(daily_ind):
     for sym, d in daily_ind.items():
         if len(d) < 230:
             continue
-        sig = swing_flags(d, rs[sym]).to_numpy()
+        ta, tb = swing_tiers(d, rs[sym])
+        sig, strong = (ta | tb).to_numpy(), ta.to_numpy()
         res, i, n = [], 200, len(d) - 1
         while i < n:
             if sig[i]:
                 r = simulate(d, i)
                 if r is not None:
                     res.append(r)
-                    trades.append((d.index[i], r[0], r[1]))
+                    trades.append((d.index[i], r[0], r[1], bool(strong[i])))
                     i += r[1] + 1
                     continue
             i += 1
@@ -76,9 +88,16 @@ def backtest(daily_ind):
                         "avg_ret": float(np.mean(rets)) * 100}
     if not trades:
         return {"all": {"trades": 0}}, per
+    def tier_stats(rows):
+        v = np.array([x[1] for x in rows])
+        if not len(v):
+            return {"trades": 0}
+        return {"trades": int(len(v)), "win_rate": round(float((v > 0).mean()) * 100, 1),
+                "avg_ret": round(float(v.mean()) * 100, 2),
+                "profit_factor": round(float(v[v > 0].sum() / -v[v < 0].sum()), 2) if (v < 0).any() else None}
     t = np.array([x[1] for x in trades])
     years = {}
-    for dte, r, _ in trades:
+    for dte, r, _, _ in trades:
         years.setdefault(str(dte.year), []).append(r)
     gains, losses = t[t > 0].sum(), -t[t < 0].sum()
     overall = {"all": {
@@ -92,7 +111,9 @@ def backtest(daily_ind):
         "by_year": {y: {"trades": len(v), "avg_ret": round(float(np.mean(v)) * 100, 2),
                         "win_rate": round(float(np.mean([x > 0 for x in v])) * 100, 1)}
                     for y, v in sorted(years.items())},
-        "cost_pct": COST * 100}}
+        "cost_pct": COST * 100},
+        "Strong": tier_stats([x for x in trades if x[3]]),
+        "Standard": tier_stats([x for x in trades if not x[3]])}
     return overall, per
 
 
@@ -122,7 +143,22 @@ def swing_picks(daily_ind, quotes, sectors, per_stock, rs_rank, session_frac, li
             d = with_live_bar(d, quotes.get(sym), session_frac)
         rs = pd.Series(rs_rank.get(sym, 0), index=d.index)
         last = d.iloc[-1]
-        triggered = bool(swing_flags(d, rs).iat[-1])
+        ta, tb = swing_tiers(d, rs)
+        strong = bool(ta.iat[-1])
+        days_ago = 0
+        if not strong:
+            # a strong signal from the last 3 sessions that hasn't bounced or hit its stop is still valid
+            # (backtest of entering 1-3 days late: ~+0.6%/trade, PF ~1.5)
+            n = len(d)
+            for k in range(n - 2, n - 5, -1):
+                if k < 1 or not ta.iat[k]:
+                    continue
+                stop_k = d["close"].iat[k] - STOP_ATR * d["atr"].iat[k]
+                later = d.iloc[k + 1:]
+                if (later["close"] <= later["sma5"]).all() and (later["low"] > stop_k).all():
+                    strong, days_ago = True, n - 1 - k
+                break
+        triggered = strong or bool(tb.iat[-1])
         near = (not triggered and last["rsi2"] < 15 and last["close"] > last["sma200"] and
                 last["ema50"] > last["ema200"] and last["val20"] >= MIN_TURNOVER)
         if not (triggered or near):
@@ -136,13 +172,15 @@ def swing_picks(daily_ind, quotes, sectors, per_stock, rs_rank, session_frac, li
         w = hist["n"] / (hist["n"] + 6)
         atr_pct = a / price * 100
         drop5 = (price / float(d["close"].iat[-6]) - 1) * 100 if len(d) > 6 else 0
-        score = (40 * rs_rank.get(sym, 0) + 25 * (1 - last["rsi2"] / 5) +
+        score = (40 * rs_rank.get(sym, 0) + 25 * max(1 - last["rsi2"] / 15, 0) + (15 if strong else 0) +
                  20 * max(min(0.5 + w * hist["avg_ret"] / 4, 1), 0) + 15 * (1 if atr_pct < 3.5 else 0.5))
         why = [f"Market leader: stronger than {rs_rank.get(sym, 0)*100:.0f}% of Nifty 500 stocks over 1-3 months "
                f"(3-month return {last['ret63']*100:+.1f}%)",
                f"Sharp short-term dip: RSI(2) {last['rsi2']:.1f}, {drop5:+.1f}% over 5 sessions",
                f"Long-term uptrend intact: above its 200-day average ({last['sma200']:.2f})",
                "Leaders that dip like this have tended to bounce within days"]
+        if days_ago:
+            why.insert(0, f"Strong signal fired {days_ago} session(s) ago and is still valid: no bounce yet, stop not hit")
         if hist["n"]:
             why.append(f"This setup on this stock: {hist['n']} past trades, {hist['win']*100:.0f}% wins, "
                        f"avg {hist['avg_ret']:+.2f}% per trade")
@@ -155,13 +193,27 @@ def swing_picks(daily_ind, quotes, sectors, per_stock, rs_rank, session_frac, li
             "risk": risk_label(atr_pct), "score": round(score, 1), "hold": "1-10 days",
             "turnover_cr": round(float(last["val20"]) / 1e7, 1), "rsi2": round(float(last["rsi2"]), 1),
             "hist": hist, "why": why, "watch": not triggered,
+            "tier": "Strong" if strong else ("Standard" if triggered else "Watch"),
+            "signal_age": days_ago,
+            "size": 1.0 if strong else 0.5,
             "plan": ("Watchlist only: not a buy yet. It becomes a buy if it dips further and RSI(2) falls "
                      "below 5." if not triggered else
                      "Buy in the last 30 minutes of the day or at the next open. Main exit: the first day it "
                      f"closes above its 5-day average (about {t1:.2f} today; this level moves daily). "
                      "Exit at the stop-loss if hit, or after 10 trading days whatever happens."),
         })
-    picks.sort(key=lambda x: (x["watch"], -x["score"]))
+    picks.sort(key=lambda x: (x["watch"], x["tier"] != "Strong", -x["score"]))
+    # diversify: at most 2 buy signals per sector (extras go to the watchlist)
+    per_sector = {}
+    for p in picks:
+        if p["watch"]:
+            continue
+        k = p["sector"] or p["symbol"]
+        per_sector[k] = per_sector.get(k, 0) + 1
+        if per_sector[k] > 2:
+            p["watch"], p["tier"] = True, "Watch"
+            p["plan"] = "Sector limit: already 2 picks from this sector today. Watchlist only."
+    picks.sort(key=lambda x: (x["watch"], x["tier"] != "Strong", -x["score"]))
     return picks
 
 

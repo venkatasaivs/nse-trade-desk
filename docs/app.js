@@ -58,6 +58,7 @@
     const rows = picks.map((p) => {
       const perShare = Math.abs(p.entry - p.stop);
       let riskAmt = s.capital * s.risk / 100;
+      riskAmt *= (p.size ?? 1);
       if (p.risk === "High" || p.caution) riskAmt /= 2;
       let qty = 0, reason = "";
       if (count >= n) reason = "Beyond max positions";
@@ -148,23 +149,25 @@
     const el = $("#tab-swing");
     const picks = (data.swing || []).map((p) => ({ ...p, status: statusOf(p, false) }));
     const bt = (data.backtest || {}).all || {};
-    const intro = `<p class="note"><b>Strategy: dip in a leader.</b> Strong stocks (top 20% of the Nifty 500) that have pulled back sharply for 2–3 days, bought for a bounce and held 1–10 days (about 4 on average). Backtest ${bt.from ? bt.from.slice(0, 4) + "–" + bt.to.slice(0, 4) : ""}: ${bt.trades || 0} trades, ${bt.win_rate ?? "–"}% winners, ${bt.avg_ret ?? "–"}% average per trade after costs, profit factor ${bt.profit_factor ?? "–"}. Click a row for the reasoning and news.</p>`;
+    const sA = (data.backtest || {}).Strong || {}, sB = (data.backtest || {}).Standard || {};
+    const intro = `<p class="note"><b>Strategy: dip in a leader.</b> Market leaders that have pulled back sharply for 2–3 days, bought for a bounce and held 1–10 days (about 4 on average). <b>STRONG BUY</b> gets full size (backtest: ${sA.trades ?? "–"} trades, ${sA.win_rate ?? "–"}% winners, ${sA.avg_ret ?? "–"}% per trade after costs). <b>BUY</b> is a slightly looser version at half size (${sB.trades ?? "–"} trades, ${sB.win_rate ?? "–"}% winners, ${sB.avg_ret ?? "–"}% per trade). Max 2 picks per sector. Click a row for the reasoning, full fundamentals and news.</p>`;
     if (!picks.length) { el.innerHTML = intro + `<p class="note">No stock meets every rule right now. This setup appears on roughly 1–2 stocks a day, so some days have none. Cash is a position too.</p>`; return; }
     const a = allocate(picks, false);
     el.innerHTML = summary(a, false) + intro +
       (picks.every((p) => p.watch) ? `<p class="note warn">No buy signals right now. The stocks below are on the watchlist: close to a signal, not a buy yet.</p>` : "") +
-      `<div class="wrap"><table><thead><tr><th>Stock</th><th>Signal</th><th>Price</th><th>Buy zone</th><th>Stop-loss</th><th>Exit (5-day avg)</th><th>Stretch target</th><th>Risk</th><th>Qty</th><th>Amount</th><th>Max loss</th><th>Quality</th><th>Score</th><th class="l">Status</th></tr></thead><tbody>
+      `<div class="wrap"><table><thead><tr><th>Stock</th><th>Signal</th><th>Price</th><th>Buy zone</th><th>Stop-loss</th><th>Exit (5-day avg)</th><th>Stretch target</th><th>Risk</th><th>Qty</th><th>Amount</th><th>Max loss</th><th>P/E</th><th>ROE</th><th>Profit growth</th><th>Next results</th><th>Quality</th><th class="l">Status</th></tr></thead><tbody>
       ${a.rows.map((p) => `<tr class="pick ${p.qty ? "" : "skip"}" data-k="s-${p.symbol}">
         <td><span class="sym">${esc(p.symbol)}</span><div class="sub">${esc(p.sector)}</div></td>
-        <td>${p.watch ? "Watch" : "<b class='up'>BUY</b>"}<div class="sub">RSI(2) ${num(p.rsi2, 1)}</div></td><td>${num(p.price)}</td>
+        <td>${p.watch ? "Watch" : p.tier === "Strong" ? "<b class='up'>STRONG BUY</b>" : "<b class='up'>BUY</b> <span class='sub'>(half size)</span>"}<div class="sub">RSI(2) ${num(p.rsi2, 1)}${p.signal_age ? ` · signal ${p.signal_age}d ago` : ""}</div></td><td>${num(p.price)}</td>
         <td>${num(p.buy_zone[0])}–${num(p.buy_zone[1])}</td>
         <td class="down">${num(p.stop)}<div class="sub">−${num(p.risk_pct)}%</div></td>
         <td class="up">${num(p.target1)}</td><td class="up">${num(p.target2)}</td>
         <td><span class="badge ${p.risk}">${p.risk}</span></td>
         <td><b>${p.qty || "–"}</b></td><td>${p.qty ? inr(p.amt) : "–"}</td><td class="down">${p.qty ? inr(p.maxLoss) : "–"}</td>
-        <td>${p.fundamentals ? p.fundamentals.quality : "–"}</td><td>${num(p.score, 0)}</td>
+        ${(() => { const f = p.fundamentals || {}; const pc = (v) => v == null ? "–" : `<span class="${v >= 0 ? "up" : "down"}">${(v * 100).toFixed(0)}%</span>`;
+          return `<td>${f.pe == null ? (f.margin < 0 ? "<span class='down'>Loss</span>" : "–") : num(f.pe, 1)}</td><td>${f.roe == null ? "–" : (f.roe * 100).toFixed(0) + "%"}</td><td>${pc(f.eps_growth)}</td><td>${esc(f.results_date || "–")}</td><td>${f.quality ?? "–"}</td>`; })()}
         <td class="l ${p.status.cls}">${esc(p.reason || p.status.text)}${p.caution ? ` <span class="warn" title="${esc(p.caution)}">⚠ half size</span>` : ""}</td></tr>
-        ${open.has("s-" + p.symbol) ? detailRow(p, 15) : ""}`).join("")}
+        ${open.has("s-" + p.symbol) ? detailRow(p, 18) : ""}`).join("")}
       </tbody></table></div>`;
     bindRows(el);
   }
@@ -229,7 +232,9 @@
       <ul class="note">
         <li><b>Universe:</b> Nifty 500, only stocks trading ₹10 Cr+ a day.</li>
         <li><b>Leader:</b> relative strength in the top 20% (blend of 1 and 3-month returns), above the 200-day average, 50-day above 200-day.</li>
-        <li><b>Dip:</b> 2-period RSI below 5, which means a sharp 2–3 day pullback.</li>
+        <li><b>STRONG BUY (full size):</b> 2-period RSI below 5 (a sharp 2–3 day pullback) and strength in the top 20%. A strong signal from the last 3 sessions that hasn't bounced or hit its stop stays valid (entering 1–3 days late tested at about +0.6% per trade).</li>
+        <li><b>BUY (half size):</b> RSI(2) below 10 and strength in the top 30%. Weaker but still positive in testing. Even looser versions (RSI(2) below 15 or 25) tested at break-even or worse, so they aren't used to fill the list.</li>
+        <li><b>Diversification:</b> at most 2 picks per sector.</li>
         <li><b>Entry:</b> last 30 minutes of the signal day or the next open. <b>Exit:</b> first close above the 5-day average. <b>Stop-loss:</b> 3.5 × ATR below entry. <b>Time stop:</b> 10 trading days.</li>
         <li>Also tested: 20-day breakouts and pullbacks to the 20-day average. Both were roughly break-even after costs, so the dashboard doesn't use them.</li>
         <li><b>Watchlist:</b> leaders with RSI(2) under 15 that are close to a signal but aren't buys yet.</li>

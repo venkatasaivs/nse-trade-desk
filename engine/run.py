@@ -208,8 +208,8 @@ class Engine:
             lines += [f"- Top gainers: {g}", f"- Top losers: {lo}"]
         lines += ["", "**Delivery ideas (1-10 days, dip in a leader)**"]
         buys = [p for p in self.swing if not p.get("watch")]
-        for p in buys[:5]:
-            lines.append(f"- {p['symbol']} (risk {p['risk']}): buy {p['buy_zone'][0]}-{p['buy_zone'][1]}, "
+        for p in buys[:8]:
+            lines.append(f"- {'STRONG BUY' if p.get('tier') == 'Strong' else 'BUY (half size)'} {p['symbol']} (risk {p['risk']}): buy {p['buy_zone'][0]}-{p['buy_zone'][1]}, "
                          f"stop {p['stop']}, exit on a close above the 5-day average (about {p['target1']}), "
                          f"stretch target {p['target2']}")
         if not buys:
