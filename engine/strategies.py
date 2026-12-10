@@ -121,9 +121,12 @@ def swing_picks(daily_ind, quotes, sectors, per_stock, rs_rank, session_frac, li
         if live:
             d = with_live_bar(d, quotes.get(sym), session_frac)
         rs = pd.Series(rs_rank.get(sym, 0), index=d.index)
-        if not swing_flags(d, rs).iat[-1]:
-            continue
         last = d.iloc[-1]
+        triggered = bool(swing_flags(d, rs).iat[-1])
+        near = (not triggered and last["rsi2"] < 15 and last["close"] > last["sma200"] and
+                last["ema50"] > last["ema200"] and last["val20"] >= MIN_TURNOVER)
+        if not (triggered or near):
+            continue
         price = float(last["close"])
         a = float(last["atr"])
         stop = price - STOP_ATR * a
@@ -151,76 +154,98 @@ def swing_picks(daily_ind, quotes, sectors, per_stock, rs_rank, session_frac, li
             "risk_pct": round(STOP_ATR * a / price * 100, 2), "atr_pct": round(atr_pct, 2),
             "risk": risk_label(atr_pct), "score": round(score, 1), "hold": "1-10 days",
             "turnover_cr": round(float(last["val20"]) / 1e7, 1), "rsi2": round(float(last["rsi2"]), 1),
-            "hist": hist, "why": why,
-            "plan": ("Buy in the last 30 minutes of the day or at the next open. Main exit: the first day it "
+            "hist": hist, "why": why, "watch": not triggered,
+            "plan": ("Watchlist only: not a buy yet. It becomes a buy if it dips further and RSI(2) falls "
+                     "below 5." if not triggered else
+                     "Buy in the last 30 minutes of the day or at the next open. Main exit: the first day it "
                      f"closes above its 5-day average (about {t1:.2f} today; this level moves daily). "
                      "Exit at the stop-loss if hit, or after 10 trading days whatever happens."),
         })
-    picks.sort(key=lambda x: -x["score"])
+    picks.sort(key=lambda x: (x["watch"], -x["score"]))
     return picks
 
 
 # ------------------------------------------------------------- intraday rules
-def intraday_picks(bars, daily_ind, quotes, sectors, now):
-    """bars: today's 5-minute candles for the shortlisted symbols."""
-    picks = []
-    mins = (now.hour * 60 + now.minute) - (9 * 60 + 15)
-    session_frac = min(max(mins / 375, 0.02), 1)
-    for sym, b in bars.items():
-        if len(b) < 3 or sym not in daily_ind:
+# "Failed gap": a liquid stock opens with a gap of more than 2% and by 10:15-11:00 has traded back
+# through its opening price (by 0.5%) and VWAP. Trade against the gap, stop beyond the day's
+# extreme, exit at 3:15 PM. Tested on 5-minute data for Nifty 500 (Sep-Dec 2026, 919 trades):
+# 54% winners, +0.17% per trade after 0.07% costs, profit factor 1.31, 71% of weeks positive.
+# (Opening-range breakouts were also tested and lost money after costs, so they are not used.)
+GAP_MIN = 2.0
+INTRA_STATS = {"trades": 919, "win_rate": 54.0, "avg_ret": 0.17, "profit_factor": 1.31,
+               "positive_weeks": 71, "period": "Sep-Dec 2026 (60 trading days)", "cost_pct": 0.07}
+
+
+def gap_candidates(daily_ind, quotes):
+    out = []
+    for sym, q in quotes.items():
+        d = daily_ind.get(sym)
+        if d is None or d["val20"].iat[-1] < 20e7 or not q.get("open"):
             continue
-        d = daily_ind[sym]
-        today = now.date()
-        b = b[[ts.date() == today for ts in b.index]]
+        gap = (q["open"] / d["close"].iat[-1] - 1) * 100
+        if abs(gap) >= GAP_MIN:
+            out.append(sym)
+    return out
+
+
+def intraday_picks(bars, daily_ind, quotes, sectors, now):
+    """bars: today's 5-minute candles for stocks that gapped 2%+."""
+    picks = []
+    t = now.hour * 60 + now.minute
+    in_window = 10 * 60 + 15 <= t <= 11 * 60 + 5
+    for sym, b in bars.items():
+        d = daily_ind.get(sym)
+        if d is None or len(b) < 3:
+            continue
+        b = b[[ts.date() == now.date() for ts in b.index]]
         if len(b) < 3:
             continue
-        prev = d[d.index < pd.Timestamp(today)]
-        if len(prev) < 30:
-            continue
-        pdc = float(prev["close"].iat[-1])
-        datr = float(prev["atr"].iat[-1])
-        orh, orl = float(b["high"].iloc[:3].max()), float(b["low"].iloc[:3].min())
+        pdc = float(d["close"].iat[-1])
+        q = quotes.get(sym) or {}
+        ltp = float(q.get("ltp") or b["close"].iat[-1])
+        day_open = float(b["open"].iat[0])
+        hi, lo = max(float(b["high"].max()), ltp), min(float(b["low"].min()), ltp)
         vw = float(vwap(b).iat[-1])
-        c = b["close"]
-        ltp = float((quotes.get(sym) or {}).get("ltp") or c.iat[-1])
-        e9, e21 = float(ema(c, 9).iat[-1]), float(ema(c, 21).iat[-1])
-        r5 = float(rsi(c, 14).iat[-1])
-        chg = (ltp / pdc - 1) * 100
-        rvol = float(b["volume"].sum() / (prev["vol20"].iat[-1] * session_frac)) if prev["vol20"].iat[-1] else 0
-        dtrend_up = prev["close"].iat[-1] > prev["ema20"].iat[-1]
+        gap = (day_open / pdc - 1) * 100
+        from_open = (ltp / day_open - 1) * 100
         side = None
-        if ltp > orh and ltp > vw and e9 > e21 and chg > 0.3 and rvol > 1.2 and r5 < 78 and (ltp - vw) / vw < 0.02:
-            side = "BUY"
-        elif ltp < orl and ltp < vw and e9 < e21 and chg < -0.3 and rvol > 1.2 and r5 > 22 and (vw - ltp) / vw < 0.02:
+        if gap >= GAP_MIN and from_open <= -0.5 and ltp < vw:
             side = "SELL"
+        elif gap <= -GAP_MIN and from_open >= 0.5 and ltp > vw:
+            side = "BUY"
+        watch = not (side and in_window)
         if not side:
-            continue
-        if side == "BUY":
-            stop = max(vw, (orh + orl) / 2) * 0.999
-            risk = min(max(ltp - stop, ltp * 0.004), ltp * 0.015)
-            stop, t1, t2 = ltp - risk, ltp + 1.5 * risk, ltp + 2.5 * risk
+            side = "SELL" if gap > 0 else "BUY"
+        if side == "SELL":
+            stop = hi * 1.001
+            risk = stop - ltp
+            target = min(pdc, ltp - 0.5 * risk)
         else:
-            stop = min(vw, (orh + orl) / 2) * 1.001
-            risk = min(max(stop - ltp, ltp * 0.004), ltp * 0.015)
-            stop, t1, t2 = ltp + risk, ltp - 1.5 * risk, ltp - 2.5 * risk
-        aligned = (side == "BUY") == bool(dtrend_up)
-        score = 40 * min(rvol / 4, 1) + 25 * min(abs(chg) / 3, 1) + 20 * (1 if aligned else 0.3) + \
-            15 * min(datr / pdc * 100 / 3, 1)
-        why = [f"{'Above' if side == 'BUY' else 'Below'} the opening range "
-               f"({orh if side == 'BUY' else orl:.2f}) and VWAP ({vw:.2f})",
-               f"Relative volume {rvol:.1f}x, change {chg:+.2f}% vs previous close",
-               f"5-min EMA9 {'above' if side == 'BUY' else 'below'} EMA21, RSI(5m) {r5:.0f}",
-               "Daily trend agrees" if aligned else "Against the daily trend: smaller size"]
+            stop = lo * 0.999
+            risk = ltp - stop
+            target = max(pdc, ltp + 0.5 * risk)
+        if risk <= 0:
+            continue
+        risk_pct = risk / ltp * 100
+        score = 40 * min(abs(gap) / 5, 1) + 30 * min(abs(from_open) / 2, 1) + 30 * (1 if risk_pct < 2 else 0.5)
+        why = [f"Opened {gap:+.2f}% vs yesterday's close ({pdc:.2f})",
+               f"Now {from_open:+.2f}% from the open ({day_open:.2f}) and {'below' if side == 'SELL' else 'above'} "
+               f"VWAP ({vw:.2f}): the gap is failing",
+               "Failed gaps tend to keep moving toward the previous close"]
         picks.append({
             "symbol": sym, "sector": sectors.get(sym, ""), "side": side, "price": round(ltp, 2),
-            "entry": round(ltp, 2), "stop": round(stop, 2), "target1": round(t1, 2), "target2": round(t2, 2),
-            "risk_pct": round(risk / ltp * 100, 2), "change_pct": round(chg, 2), "rvol": round(rvol, 2),
-            "vwap": round(vw, 2), "score": round(score, 1),
-            "risk": "High" if not aligned or rvol > 5 else ("Medium" if risk / ltp > 0.008 else "Low"),
+            "entry": round(ltp, 2), "stop": round(stop, 2), "target1": round(target, 2),
+            "target2": round(target, 2), "risk_pct": round(risk_pct, 2), "gap_pct": round(gap, 2),
+            "change_pct": round((ltp / pdc - 1) * 100, 2), "from_open": round(from_open, 2),
+            "vwap": round(vw, 2), "score": round(score, 1), "watch": watch,
+            "risk": "Low" if risk_pct < 1.2 else ("Medium" if risk_pct < 2.5 else "High"),
             "why": why,
-            "plan": "Book 50% at Target 1 and trail the stop to entry. Square off everything by 3:15 PM.",
+            "plan": ("Gap watchlist: not a trade yet. It becomes one if, between 10:15 and 11:00 AM, the price "
+                     "moves 0.5% back through the open and crosses VWAP." if watch else
+                     "Enter now. Book half at the gap-fill target (yesterday's close) if it gets there, exit the "
+                     "rest at 3:15 PM, or exit at the stop-loss (the day's extreme)."),
         })
-    picks.sort(key=lambda x: -x["score"])
+    picks.sort(key=lambda x: (x["watch"], -x["score"]))
     return picks
 
 

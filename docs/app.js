@@ -81,6 +81,7 @@
   function statusOf(p, intraday) {
     const long = !intraday || p.side === "BUY";
     const px = p.price;
+    if (p.watch) return { text: intraday ? "Gap watchlist: not a trade yet" : "Watchlist: not a buy yet", cls: "warn", skip: true };
     if (long ? px <= p.stop : px >= p.stop) return { text: "Stop-loss level breached: avoid", cls: "down", skip: true };
     if (long ? px >= p.target1 : px <= p.target1) return { text: "Already at Target 1: don't chase", cls: "warn", skip: true };
     if (!intraday && p.buy_zone && px > p.buy_zone[1]) return { text: "Above buy zone: wait for a dip", cls: "warn" };
@@ -125,8 +126,15 @@
 
   function detailRow(p, cols) {
     const news = (p.news || []).map((n) => `<li><a href="${esc(n.link)}" target="_blank" rel="noopener">${esc(n.title)}</a> ${n.sentiment > 0 ? "🟢" : n.sentiment < 0 ? "🔴" : ""}</li>`).join("");
+    const f = p.fundamentals;
+    const pc = (v) => v == null ? "–" : (v * 100).toFixed(1) + "%";
+    const fund = f ? `<br><b>Fundamentals</b> (quality ${f.quality}/100${f.flags && f.flags.length ? ": " + f.flags.map(esc).join(", ") : ""}):
+      P/E ${num(f.pe, 1)} · P/B ${num(f.pb, 1)} · ROE ${pc(f.roe)} · Debt/Equity ${f.de == null ? "–" : num(f.de / 100, 2)} ·
+      Profit growth ${pc(f.eps_growth)} · Revenue growth ${pc(f.rev_growth)} · Net margin ${pc(f.margin)} ·
+      Market cap ${f.mcap_cr ? inr(f.mcap_cr) + " Cr" : "–"} · Next results ${esc(f.results_date || "not announced")}` : "";
     return `<tr class="detail"><td colspan="${cols}"><b>Why:</b><ul>${p.why.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>
       <b>Plan:</b> ${esc(p.plan)} ${p.caution ? `<span class="warn">${esc(p.caution)}</span>` : ""}
+      ${fund}
       ${news ? `<br><b>News:</b><ul>${news}</ul>` : ""}</td></tr>`;
   }
 
@@ -139,23 +147,24 @@
   function renderSwing() {
     const el = $("#tab-swing");
     const picks = (data.swing || []).map((p) => ({ ...p, status: statusOf(p, false) }));
-    if (!picks.length) { el.innerHTML = `<p class="note">No delivery setups pass every filter right now. That's normal on weak days; cash is a position.</p>`; return; }
-    const a = allocate(picks, false);
     const bt = (data.backtest || {}).all || {};
-    el.innerHTML = summary(a, false) +
-      `<p class="note">Long-only delivery trades held 2–10 days. Click a row for the reasoning and news. Model backtest: ${bt.trades || 0} trades, ${bt.win_rate ?? "–"}% wins, average ${bt.avg_r ?? "–"}R, profit factor ${bt.profit_factor ?? "–"}.</p>
-      <div class="wrap"><table><thead><tr><th>Stock</th><th>Setup</th><th>Price</th><th>Buy zone</th><th>Stop-loss</th><th>Target 1</th><th>Target 2</th><th>Risk</th><th>Qty</th><th>Amount</th><th>Max loss</th><th>Score</th><th class="l">Status</th></tr></thead><tbody>
+    const intro = `<p class="note"><b>Strategy: dip in a leader.</b> Strong stocks (top 20% of the Nifty 500) that have pulled back sharply for 2–3 days, bought for a bounce and held 1–10 days (about 4 on average). Backtest ${bt.from ? bt.from.slice(0, 4) + "–" + bt.to.slice(0, 4) : ""}: ${bt.trades || 0} trades, ${bt.win_rate ?? "–"}% winners, ${bt.avg_ret ?? "–"}% average per trade after costs, profit factor ${bt.profit_factor ?? "–"}. Click a row for the reasoning and news.</p>`;
+    if (!picks.length) { el.innerHTML = intro + `<p class="note">No stock meets every rule right now. This setup appears on roughly 1–2 stocks a day, so some days have none. Cash is a position too.</p>`; return; }
+    const a = allocate(picks, false);
+    el.innerHTML = summary(a, false) + intro +
+      (picks.every((p) => p.watch) ? `<p class="note warn">No buy signals right now. The stocks below are on the watchlist: close to a signal, not a buy yet.</p>` : "") +
+      `<div class="wrap"><table><thead><tr><th>Stock</th><th>Signal</th><th>Price</th><th>Buy zone</th><th>Stop-loss</th><th>Exit (5-day avg)</th><th>Stretch target</th><th>Risk</th><th>Qty</th><th>Amount</th><th>Max loss</th><th>Quality</th><th>Score</th><th class="l">Status</th></tr></thead><tbody>
       ${a.rows.map((p) => `<tr class="pick ${p.qty ? "" : "skip"}" data-k="s-${p.symbol}">
         <td><span class="sym">${esc(p.symbol)}</span><div class="sub">${esc(p.sector)}</div></td>
-        <td>${esc(p.setup)}</td><td>${num(p.price)}</td>
+        <td>${p.watch ? "Watch" : "<b class='up'>BUY</b>"}<div class="sub">RSI(2) ${num(p.rsi2, 1)}</div></td><td>${num(p.price)}</td>
         <td>${num(p.buy_zone[0])}–${num(p.buy_zone[1])}</td>
         <td class="down">${num(p.stop)}<div class="sub">−${num(p.risk_pct)}%</div></td>
         <td class="up">${num(p.target1)}</td><td class="up">${num(p.target2)}</td>
         <td><span class="badge ${p.risk}">${p.risk}</span></td>
         <td><b>${p.qty || "–"}</b></td><td>${p.qty ? inr(p.amt) : "–"}</td><td class="down">${p.qty ? inr(p.maxLoss) : "–"}</td>
-        <td>${num(p.score, 0)}</td>
-        <td class="l ${p.status.cls}">${esc(p.reason || p.status.text)}</td></tr>
-        ${open.has("s-" + p.symbol) ? detailRow(p, 13) : ""}`).join("")}
+        <td>${p.fundamentals ? p.fundamentals.quality : "–"}</td><td>${num(p.score, 0)}</td>
+        <td class="l ${p.status.cls}">${esc(p.reason || p.status.text)}${p.caution ? ` <span class="warn" title="${esc(p.caution)}">⚠ half size</span>` : ""}</td></tr>
+        ${open.has("s-" + p.symbol) ? detailRow(p, 15) : ""}`).join("")}
       </tbody></table></div>`;
     bindRows(el);
   }
@@ -163,16 +172,17 @@
   function renderIntraday() {
     const el = $("#tab-intraday");
     const picks = (data.intraday || []).map((p) => ({ ...p, status: statusOf(p, true) }));
-    const note = `<p class="note">${esc(data.intraday_note || "")} SELL means an intraday short sale (MIS), which must be squared off the same day.</p>`;
+    const st = data.intraday_stats || {};
+    const note = `<p class="note"><b>Strategy: failed gap.</b> ${esc(data.intraday_note || "")} SELL means an intraday short sale (MIS), squared off the same day. Tested on ${esc(st.period || "")}: ${st.trades ?? "–"} trades, ${st.win_rate ?? "–"}% winners, ${st.avg_ret ?? "–"}% average per trade after costs, profit factor ${st.profit_factor ?? "–"}. This is a short test window, so treat it as early evidence.</p>`;
     if (!picks.length) { el.innerHTML = note + `<p class="note">No intraday setups right now.</p>`; return; }
     const a = allocate(picks, true);
     el.innerHTML = summary(a, true) + note +
-      `<div class="wrap"><table><thead><tr><th>Stock</th><th>Side</th><th>Price</th><th>Change</th><th>Entry</th><th>Stop-loss</th><th>Target 1</th><th>Target 2</th><th>Rel. vol</th><th>Risk</th><th>Qty</th><th>Amount</th><th>Max loss</th><th class="l">Status</th></tr></thead><tbody>
+      `<div class="wrap"><table><thead><tr><th>Stock</th><th>Side</th><th>Price</th><th>Gap</th><th>From open</th><th>Entry</th><th>Stop-loss</th><th>Target (gap fill)</th><th>Exit</th><th>Risk</th><th>Qty</th><th>Amount</th><th>Max loss</th><th class="l">Status</th></tr></thead><tbody>
       ${a.rows.map((p) => `<tr class="pick ${p.qty ? "" : "skip"}" data-k="i-${p.symbol}">
         <td><span class="sym">${esc(p.symbol)}</span><div class="sub">${esc(p.sector)}</div></td>
-        <td><span class="badge ${p.side}">${p.side}</span></td><td>${num(p.price)}</td><td>${pct(p.change_pct)}</td>
+        <td>${p.watch ? "Watch" : `<span class="badge ${p.side}">${p.side}</span>`}</td><td>${num(p.price)}</td><td>${pct(p.gap_pct)}</td><td>${pct(p.from_open)}</td>
         <td>${num(p.entry)}</td><td class="down">${num(p.stop)}<div class="sub">${num(p.risk_pct)}%</div></td>
-        <td class="up">${num(p.target1)}</td><td class="up">${num(p.target2)}</td><td>${num(p.rvol, 1)}x</td>
+        <td class="up">${num(p.target1)}</td><td>3:15 PM</td>
         <td><span class="badge ${p.risk}">${p.risk}</span></td>
         <td><b>${p.qty || "–"}</b></td><td>${p.qty ? inr(p.amt) : "–"}</td><td class="down">${p.qty ? inr(p.maxLoss) : "–"}</td>
         <td class="l ${p.status.cls}">${esc(p.reason || p.status.text)}</td></tr>
@@ -203,25 +213,34 @@
   }
 
   function renderMethod() {
-    const bt = data.backtest || {};
-    const row = (k) => { const s = bt[k] || {}; return `<tr><td>${k === "all" ? "All setups" : k}</td><td>${s.trades ?? 0}</td><td>${s.win_rate ?? "–"}%</td><td>${s.avg_r ?? "–"}R</td><td>${s.profit_factor ?? "–"}</td></tr>`; };
+    const bt = (data.backtest || {}).all || {};
+    const yrs = Object.entries(bt.by_year || {}).map(([y, v]) => `<tr><td>${y}</td><td>${v.trades}</td><td>${v.win_rate}%</td><td>${pct(v.avg_ret)}</td></tr>`).join("");
     $("#tab-method").innerHTML = `
-      <h3>Backtest of the delivery model (last ~2 years, every stock tracked)</h3>
-      <table><thead><tr><th>Setup</th><th>Trades</th><th>Win rate</th><th>Avg result</th><th>Profit factor</th></tr></thead>
-      <tbody>${row("all")}${row("Breakout")}${row("Pullback")}</tbody></table>
-      <p class="note">"R" is the amount risked. +0.2R per trade with 1% risk means about +0.2% of capital per trade on average. Backtests ignore brokerage, taxes and slippage, and past results don't guarantee future ones.</p>
-      <h3>Delivery picks (2–10 days)</h3>
+      <h3>Delivery model backtest (${esc(bt.from || "")} to ${esc(bt.to || "")}, Nifty 500)</h3>
+      <div class="summary">
+        <div class="tile"><div class="k">Trades</div><div class="v">${bt.trades ?? "–"}</div><div class="sub">avg hold ${bt.avg_days ?? "–"} days</div></div>
+        <div class="tile"><div class="k">Win rate</div><div class="v">${bt.win_rate ?? "–"}%</div></div>
+        <div class="tile"><div class="k">Avg per trade (after ${bt.cost_pct ?? 0.25}% costs)</div><div class="v">${pct(bt.avg_ret)}</div><div class="sub">avg win ${pct(bt.avg_win)} · avg loss ${pct(bt.avg_loss)}</div></div>
+        <div class="tile"><div class="k">Profit factor</div><div class="v">${bt.profit_factor ?? "–"}</div><div class="sub">gross wins ÷ gross losses</div></div>
+      </div>
+      <table><thead><tr><th>Year</th><th>Trades</th><th>Win rate</th><th>Avg per trade</th></tr></thead><tbody>${yrs}</tbody></table>
+      <p class="note">Backtests use today's Nifty 500 list (stocks that dropped out aren't included, which flatters results a little) and assume next-day-open entries. Real fills, taxes and slippage vary. Past results don't guarantee future returns.</p>
+      <h3>Delivery rules: "dip in a leader"</h3>
       <ul class="note">
-        <li><b>Universe:</b> Nifty 500 (large, mid and small caps), only stocks trading ₹10 Cr+ a day.</li>
-        <li><b>Breakout:</b> close above the prior 20-day high on 1.5x+ volume, above the 50 and 200-day averages, RSI 55–76, ADX ≥ 18.</li>
-        <li><b>Pullback:</b> uptrend (20 &gt; 50 &gt; 200-day averages), dip to the 20-day average, bullish close, momentum turning up.</li>
-        <li><b>Stop-loss:</b> below the 10-day swing low, kept between 1 and 2.5 ATR. <b>Targets:</b> 1.5x and 3x the risk.</li>
-        <li><b>Ranking:</b> relative strength vs the market, volume, trend strength, and this setup's past results on the same stock.</li>
+        <li><b>Universe:</b> Nifty 500, only stocks trading ₹10 Cr+ a day.</li>
+        <li><b>Leader:</b> relative strength in the top 20% (blend of 1 and 3-month returns), above the 200-day average, 50-day above 200-day.</li>
+        <li><b>Dip:</b> 2-period RSI below 5, which means a sharp 2–3 day pullback.</li>
+        <li><b>Entry:</b> last 30 minutes of the signal day or the next open. <b>Exit:</b> first close above the 5-day average. <b>Stop-loss:</b> 3.5 × ATR below entry. <b>Time stop:</b> 10 trading days.</li>
+        <li>Also tested: 20-day breakouts and pullbacks to the 20-day average. Both were roughly break-even after costs, so the dashboard doesn't use them.</li>
+        <li><b>Watchlist:</b> leaders with RSI(2) under 15 that are close to a signal but aren't buys yet.</li>
+        <li><b>Fundamentals and news</b> (updated daily for every pick): P/E, P/B, ROE, debt/equity, profit and revenue growth, margins and the next results date give a 0–100 quality score worth 15% of the ranking. Picks get half size if results are due within the holding window, fundamentals are weak (loss-making, high debt, falling profits) or today's headlines are negative. Free sources don't keep point-in-time fundamentals, so this layer can't be backtested; it's a safety filter, not the main signal.</li>
       </ul>
-      <h3>Intraday picks</h3>
+      <h3>Intraday rules: "failed gap"</h3>
       <ul class="note">
-        <li>After the 9:15–9:30 opening range: break of the range high (BUY) or low (SELL), on the right side of VWAP, 5-min EMA9/21 aligned, 1.2x+ relative volume.</li>
-        <li>Stop at VWAP or the opening-range midpoint (0.4%–1.5% away). Targets 1.5x and 2.5x the risk. No new entries after 2:45 PM; square off by 3:15 PM.</li>
+        <li><b>Setup:</b> a stock trading ₹20 Cr+ a day opens with a gap of 2% or more.</li>
+        <li><b>Trigger (10:15–11:00 AM):</b> the gap fails. For a gap up, price falls 0.5% below the open and below VWAP, so SELL (short). For a gap down, price rises 0.5% above the open and above VWAP, so BUY.</li>
+        <li><b>Stop-loss:</b> just beyond the day's high (shorts) or low (longs). <b>Target:</b> book half at yesterday's close (gap fill). <b>Exit:</b> everything at 3:15 PM.</li>
+        <li><b>Test:</b> ${(data.intraday_stats || {}).trades ?? "–"} trades over ${esc((data.intraday_stats || {}).period || "")}: ${(data.intraday_stats || {}).win_rate ?? "–"}% winners, ${(data.intraday_stats || {}).avg_ret ?? "–"}% per trade after costs, profit factor ${(data.intraday_stats || {}).profit_factor ?? "–"}, ${(data.intraday_stats || {}).positive_weeks ?? "–"}% of weeks positive. Opening-range breakouts were also tested and lost money after costs, so they aren't used.</li>
       </ul>
       <h3>Position sizing</h3>
       <ul class="note">

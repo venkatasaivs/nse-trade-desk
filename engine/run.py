@@ -18,9 +18,10 @@ import traceback
 import numpy as np
 
 from data_sources import FailoverProvider, now_ist
+from fundamentals import Fundamentals
 from indicators import add_daily
 from news import fetch_news
-from strategies import backtest, intraday_picks, rs_ranks, swing_picks
+from strategies import INTRA_STATS, backtest, gap_candidates, intraday_picks, rs_ranks, swing_picks
 from universe import load_universe
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -117,6 +118,7 @@ class Engine:
         self.symbols = sorted(self.sectors)
         self.pub = Publisher()
         self.briefs = self.pub.read("briefs.json", {})
+        self.fund = Fundamentals(self.pub.read("fundamentals.json", {}))
         self.news, self.news_at = [], 0
         self.bars, self.bars_at = {}, 0
         self.intraday, self.swing = [], []
@@ -204,26 +206,30 @@ class Engine:
             g = ", ".join(f"{m['symbol']} {m['change_pct']:+.1f}%" for m in mkt["gainers"][:5])
             lo = ", ".join(f"{m['symbol']} {m['change_pct']:+.1f}%" for m in mkt["losers"][:5])
             lines += [f"- Top gainers: {g}", f"- Top losers: {lo}"]
-        lines += ["", "**Delivery / swing ideas (2-10 days)**"]
-        for p in self.swing[:5]:
-            lines.append(f"- {p['symbol']} ({p['setup']}, risk {p['risk']}): buy {p['buy_zone'][0]}-"
-                         f"{p['buy_zone'][1]}, stop {p['stop']}, targets {p['target1']} / {p['target2']}")
-        if not self.swing:
-            lines.append("- No setups pass all filters today. Staying in cash is a position too.")
+        lines += ["", "**Delivery ideas (1-10 days, dip in a leader)**"]
+        buys = [p for p in self.swing if not p.get("watch")]
+        for p in buys[:5]:
+            lines.append(f"- {p['symbol']} (risk {p['risk']}): buy {p['buy_zone'][0]}-{p['buy_zone'][1]}, "
+                         f"stop {p['stop']}, exit on a close above the 5-day average (about {p['target1']}), "
+                         f"stretch target {p['target2']}")
+        if not buys:
+            lines.append("- No stock meets every rule today. Staying in cash is a position too.")
+        watch = [p["symbol"] for p in self.swing if p.get("watch")][:8]
+        if watch:
+            lines.append(f"- Watchlist (close to a buy signal): {', '.join(watch)}")
         if slot == "0930":
             lines += ["", "**Intraday ideas**"]
-            for p in self.intraday[:5]:
-                lines.append(f"- {p['side']} {p['symbol']} @ {p['entry']}, stop {p['stop']}, "
-                             f"targets {p['target1']} / {p['target2']}")
-            if not self.intraday:
-                lines.append("- No clean opening-range breakouts yet. Wait for the dashboard to flag one.")
+            gaps = [f"{p['symbol']} {p['gap_pct']:+.1f}%" for p in self.intraday][:10]
+            lines.append("- Failed-gap trades trigger between 10:15 and 11:00 AM. Gap watchlist: "
+                         + (", ".join(gaps) if gaps else "no liquid stock gapped 2%+ today."))
         heads = [n for n in self.news if n["sentiment"] != 0][:5]
         if heads:
             lines += ["", "**News to watch**"] + [f"- {n['title']} ({n['source']})" for n in heads]
         bt = self.bt_overall.get("all", {})
         if bt.get("trades"):
-            lines += ["", f"_Model backtest (2 yrs, {bt['trades']} trades): {bt['win_rate']}% wins, "
-                          f"avg {bt['avg_r']:+.2f}R per trade, profit factor {bt['profit_factor']}._"]
+            lines += ["", f"_Delivery model backtest ({bt['from'][:4]}-{bt['to'][:4]}, {bt['trades']} trades): "
+                          f"{bt['win_rate']}% wins, {bt['avg_ret']:+.2f}% average per trade after costs, "
+                          f"profit factor {bt['profit_factor']}._"]
         return {"date": str(now.date()), "slot": slot, "generated_at": now.isoformat(), "text": "\n".join(lines)}
 
     # --------------------------------------------------------------- loop
@@ -240,24 +246,29 @@ class Engine:
         live = live and bool(self.quotes)
         self.swing = swing_picks(self.daily, self.quotes, self.sectors, self.bt_per, self.rs,
                                  max(session_frac(now), 0.15), live)[:25]
-        if market_open and now.time() >= dt.time(9, 30):
+        if market_open and now.time() >= dt.time(9, 20):
             if force_bars or time.time() - self.bars_at > 170:
-                self.bars = self.provider.intraday(self.shortlist(now))
+                self.bars = self.provider.intraday(gap_candidates(self.daily, self.quotes)[:60])
                 self.bars_at = time.time()
                 if self.bars and not any(len(b) and b.index[-1].date() == now.date() for b in self.bars.values()):
                     log.warning("No intraday bars for today: treating as a market holiday")
                     self.holiday = True
             ip = intraday_picks(self.bars, self.daily, self.quotes, self.sectors, now)
-            if now.time() >= dt.time(14, 45):
-                note = "After 2:45 PM: no new intraday entries. Manage open trades and square off by 3:15 PM."
-                ip = []
-            else:
-                note = "Opening-range breakouts with VWAP and volume confirmation. Refreshed every few minutes."
-            self.intraday = ip[:15]
+            if now.time() > dt.time(11, 5):
+                # keep the trades that triggered in the window; drop untriggered watchlist names
+                keep = {p["symbol"] for p in self.intraday if not p.get("watch")}
+                ip = [p for p in ip if p["symbol"] in keep]
+                for p in ip:
+                    p["watch"] = False
+            note = ("Failed-gap trades: stocks that gapped 2%+ and reversed through the open and VWAP. "
+                    "Signals only between 10:15 and 11:00 AM; exit everything by 3:15 PM.")
+            if now.time() >= dt.time(15, 15):
+                note = "3:15 PM: square off all intraday positions."
+            self.intraday = ip[:20]
         else:
-            note = ("Intraday ideas appear after the opening range forms at 9:30 AM." if now.time() < dt.time(9, 30)
+            note = ("Gap watchlist appears after 9:20 AM; signals between 10:15 and 11:00 AM." if now.time() < dt.time(9, 20)
                     else "Market closed. Intraday ideas reset tomorrow.")
-            if now.time() < dt.time(9, 30):
+            if now.time() < dt.time(9, 20):
                 self.intraday = []
         news_by_sym = {}
         for n in self.news:
@@ -266,6 +277,32 @@ class Engine:
                                                       "sentiment": n["sentiment"]})
         for p in self.swing + self.intraday:
             p["news"] = news_by_sym.get(p["symbol"], [])[:3]
+            sent = sum(n["sentiment"] for n in news_by_sym.get(p["symbol"], []))
+            p["news_sentiment"] = sent
+            if sent < 0 and (p.get("side") or "BUY") == "BUY":
+                p["caution"] = "Negative news today: check the headlines before buying."
+        try:
+            want = [p["symbol"] for p in self.swing] + [p["symbol"] for p in self.intraday if not p.get("watch")]
+            funds = self.fund.get(want)
+        except Exception as e:  # noqa: BLE001
+            log.warning("fundamentals failed: %s", e)
+            funds = {}
+        soon = (now + dt.timedelta(days=12)).date().isoformat()
+        for p in self.swing + self.intraday:
+            f = funds.get(p["symbol"])
+            if not f:
+                continue
+            p["fundamentals"] = f
+            if p in self.swing:
+                p["score"] = round(0.85 * p["score"] + 0.15 * f["quality"], 1)
+                rd = f.get("results_date")
+                if rd and now.date().isoformat() <= rd <= soon:
+                    p["caution"] = (f"Results due {rd}: the trade could be held through results, which can "
+                                    "gap the price past the stop. Consider skipping or using half size.")
+                    p["results_soon"] = True
+                if f["quality"] < 35:
+                    p["caution"] = "Weak fundamentals (" + ", ".join(f["flags"]) + "): consider half size."
+        self.swing.sort(key=lambda x: (x.get("watch", False), x.get("results_soon", False), -x["score"]))
         mkt = self.market_snapshot(now)
         if self.holiday:
             mkt["status"] = "Closed (holiday)"
@@ -282,9 +319,9 @@ class Engine:
             "updated_at": now.isoformat(), "provider": self.provider.name,
             "token_error": self.provider.token_error, "market": mkt,
             "swing": self.swing, "intraday": self.intraday, "intraday_note": note,
-            "backtest": self.bt_overall, "news": self.news[:80], "disclaimer": DISCLAIMER,
+            "backtest": self.bt_overall, "intraday_stats": INTRA_STATS, "news": self.news[:80], "disclaimer": DISCLAIMER,
         }
-        self.pub.write({"live.json": doc, "briefs.json": self.briefs})
+        self.pub.write({"live.json": doc, "briefs.json": self.briefs, "fundamentals.json": self.fund.cache})
         log.info("Published: %d swing, %d intraday, %d news, %s", len(self.swing), len(self.intraday),
                  len(self.news), mkt["status"])
 
