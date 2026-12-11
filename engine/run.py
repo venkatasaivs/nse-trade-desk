@@ -332,6 +332,9 @@ def main():
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--interval", type=int, default=60)
     a = ap.parse_args()
+    if a.until and now_ist().time() >= t_ist(a.until):
+        log.info("Window already over (a backup start that wasn't needed); exiting.")
+        return
     eng = Engine()
     if a.once or not a.until:
         eng.update(now_ist(), force_bars=True)

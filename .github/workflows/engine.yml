@@ -4,7 +4,10 @@ name: Market engine
 on:
   schedule:
     - cron: "5 3 * * 1-5"    # 08:35 IST: pre-market + morning session (until 12:40 IST)
-    - cron: "40 6 * * 1-5"   # 12:10 IST: afternoon session (until close), takes over from the morning job
+    - cron: "20 3 * * 1-5"   # 08:50 IST: backup start in case GitHub delays/drops the first one
+    - cron: "35 3 * * 1-5"   # 09:05 IST: second backup
+    - cron: "40 6 * * 1-5"   # 12:10 IST: afternoon session (until close), queued until the morning job ends
+    - cron: "0 7 * * 1-5"    # 12:30 IST: backup for the afternoon session
     - cron: "45 10 * * 1-5"  # 16:15 IST: evening refresh with full-day data for tomorrow's plan
   workflow_dispatch:
     inputs:
@@ -18,7 +21,7 @@ permissions:
 
 concurrency:
   group: market-engine
-  cancel-in-progress: true
+  cancel-in-progress: false   # backups queue behind a running job and exit at once if not needed
 
 jobs:
   run:
@@ -40,8 +43,8 @@ jobs:
         working-directory: engine
         run: |
           case "$SCHEDULE" in
-            "5 3 * * 1-5")  ARGS="--until 12:40" ;;
-            "40 6 * * 1-5") ARGS="--until 15:40" ;;
+            "5 3 * * 1-5"|"20 3 * * 1-5"|"35 3 * * 1-5") ARGS="--until 12:40" ;;
+            "40 6 * * 1-5"|"0 7 * * 1-5") ARGS="--until 15:40" ;;
             *) if [ -n "$UNTIL_INPUT" ]; then ARGS="--until $UNTIL_INPUT"; else ARGS="--once"; fi ;;
           esac
           echo "Running engine with $ARGS"
