@@ -43,9 +43,11 @@ jobs:
         working-directory: engine
         run: |
           case "$SCHEDULE" in
-            "5 3 * * 1-5"|"20 3 * * 1-5"|"35 3 * * 1-5") ARGS="--until 12:40" ;;
-            "40 6 * * 1-5"|"0 7 * * 1-5") ARGS="--until 15:40" ;;
-            *) if [ -n "$UNTIL_INPUT" ]; then ARGS="--until $UNTIL_INPUT"; else ARGS="--once"; fi ;;
+            "45 10 * * 1-5") ARGS="--once" ;;
+            "") if [ -n "$UNTIL_INPUT" ]; then ARGS="--until $UNTIL_INPUT"; else ARGS="--once"; fi ;;
+            # GitHub often fires these schedules hours late, so every scheduled start just runs
+            # until the close (the engine stops itself before the 350-minute job limit)
+            *) ARGS="--until 15:40" ;;
           esac
           echo "Running engine with $ARGS"
           python run.py $ARGS

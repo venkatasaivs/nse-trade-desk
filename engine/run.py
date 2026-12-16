@@ -340,9 +340,11 @@ def main():
         eng.update(now_ist(), force_bars=True)
         return
     stop_at = t_ist(a.until)
+    # GitHub kills jobs after 350 minutes; stop cleanly before that so the next queued run takes over
+    deadline = time.time() + 335 * 60
     while True:
         now = now_ist()
-        if now.time() >= stop_at:
+        if now.time() >= stop_at or time.time() > deadline:
             break
         try:
             eng.update(now)
