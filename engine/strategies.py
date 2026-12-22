@@ -281,8 +281,8 @@ def intraday_picks(bars, daily_ind, quotes, sectors, now):
         risk_pct = risk / ltp * 100
         score = 40 * min(abs(gap) / 5, 1) + 30 * min(abs(from_open) / 2, 1) + 30 * (1 if risk_pct < 2 else 0.5)
         why = [f"Opened {gap:+.2f}% vs yesterday's close ({pdc:.2f})",
-               f"Now {from_open:+.2f}% from the open ({day_open:.2f}) and {'below' if side == 'SELL' else 'above'} "
-               f"VWAP ({vw:.2f}): the gap is failing",
+               f"Now {from_open:+.2f}% from the open ({day_open:.2f}) and {'above' if ltp > vw else 'below'} "
+               f"VWAP ({vw:.2f})" + (": not reversed enough yet" if watch else ": the gap is failing"),
                "Failed gaps tend to keep moving toward the previous close"]
         picks.append({
             "symbol": sym, "sector": sectors.get(sym, ""), "side": side, "price": round(ltp, 2),
